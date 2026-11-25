@@ -31,6 +31,7 @@ import referralsRoutes from "./routes/referrals.js";
 import { Prisma } from "./generated/prisma/client.js";
 import { prisma, waitForDatabase } from "./lib/prisma.js";
 import { ensureStorage, STORAGE_DRIVER } from "./lib/storage.js";
+import { startThumbnailWorker } from "./lib/thumbnail.js";
 import { initRealtime } from "./lib/realtime.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -160,6 +161,8 @@ const server = app.listen(PORT, async () => {
   try {
     await ensureStorage();
     console.log(`Storage ready (${STORAGE_DRIVER})`);
+    // Makes the card-size copies any ads are still missing.
+    if (dbReady) startThumbnailWorker();
   } catch (err) {
     console.error(`Failed to set up storage (${STORAGE_DRIVER}):`, err);
   }

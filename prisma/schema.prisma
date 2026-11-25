@@ -40,6 +40,10 @@ model Ad {
   // users get from Download (pages and paid downloads use the clean
   // photoUrl). Made on first need; null until then or after a new upload.
   watermarkedPhotoUrl String?  @map("watermarked_photo_url") @db.VarChar(500)
+  // A small WebP of photoUrl (600px wide) for cards and the home page, so
+  // they don't load the full-size upload. Made in the background (see
+  // lib/thumbnail.ts); null until then or after a new upload.
+  thumbUrl            String?  @map("thumb_url") @db.VarChar(500)
   platforms           String   @db.VarChar(255)
   createdAt           DateTime @default(now()) @map("created_at") @db.Timestamp(0)
   editable            Boolean  @default(false)

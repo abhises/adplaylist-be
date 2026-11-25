@@ -14,6 +14,7 @@ import { validateBody } from "../middleware/validate.js";
 import { joinTags, resolveTags, splitTags } from "../lib/tags.js";
 import { normalizeAdContent, type AdContent } from "../lib/adContent.js";
 import { watermarkedCopyOf } from "../lib/watermark.js";
+import { startThumbnailWorker } from "../lib/thumbnail.js";
 import { toAuthorSummary } from "../lib/authors.js";
 import { createAdSchema } from "../validation/schemas.js";
 import {
@@ -77,6 +78,8 @@ export function toAdResponse(ad: AdWithPeople, { full = true } = {}) {
     markets: adMarkets(ad),
     language: ad.language,
     photo: ad.photoUrl ?? undefined,
+    // Card-size copy of photo; missing until the worker has made it.
+    thumb: ad.thumbUrl ?? undefined,
     platforms: ad.platforms ? ad.platforms.split(",") : [],
     editable: ad.editable,
     canvaUrl: ad.canvaUrl ?? undefined,
@@ -142,6 +145,7 @@ const cardSelect = {
   markets: true,
   language: true,
   photoUrl: true,
+  thumbUrl: true,
   platforms: true,
   canvaUrl: true,
   canvaPremium: true,
@@ -176,6 +180,8 @@ function toCardResponse(ad: CardAd) {
     markets: adMarkets(ad),
     language: ad.language,
     photo: ad.photoUrl ?? undefined,
+    // Card-size copy of photo; missing until the worker has made it.
+    thumb: ad.thumbUrl ?? undefined,
     platforms: ad.platforms ? ad.platforms.split(",") : [],
     hasEditableCopy: !!ad.canvaUrl,
     premium: !!ad.canvaUrl && ad.canvaPremium,
@@ -245,13 +251,18 @@ router.get("/", optionalAuth, loadAccount, async (req: AuthedRequest, res) => {
   if (typeof market === "string" && market) {
     and.push({ OR: [{ market }, { markets: { array_contains: market } }] });
   }
-  if (and.length) where.AND = and;
   if (typeof language === "string" && language) where.language = language;
   if (typeof mediaType === "string" && mediaType) where.mediaType = mediaType;
   if (typeof platform === "string" && platform) {
     where.platforms = { contains: platform };
   }
   if (featured === "true") where.featured = true;
+  // ?home=1: only the ads an admin picked for the landing page (library
+  // section or hero panel), so it doesn't download the whole library.
+  if (req.query.home === "1") {
+    and.push({ OR: [{ featured: true }, { heroPlatforms: { not: "" } }] });
+  }
+  if (and.length) where.AND = and;
   if (typeof q === "string" && q) {
     where.OR = [
       { title: { contains: q } },
@@ -259,11 +270,15 @@ router.get("/", optionalAuth, loadAccount, async (req: AuthedRequest, res) => {
     ];
   }
 
-  const ads = await prisma.ad.findMany({
+  let ads = await prisma.ad.findMany({
     where,
     include: adInclude,
     orderBy: { id: "asc" },
   });
+  // Until an admin picks any, the landing page shows the newest ads.
+  if (req.query.home === "1" && !ads.length) {
+    ads = await prisma.ad.findMany({ include: adInclude, orderBy: { createdAt: "desc" }, take: 12 });
+  }
   res.json({ ads: ads.map(adForViewer(req, { full: false })) });
 });
 
@@ -569,6 +584,7 @@ router.post(
       throw err;
     }
 
+    startThumbnailWorker();
     res.status(201).json({ ad: toAdResponse(created) });
   }
 );
@@ -625,8 +641,8 @@ router.put(
           ...data,
           ...people,
           slug: newSlug,
-          // A new image needs a new watermarked copy.
-          ...(data.photoUrl !== ad.photoUrl && { watermarkedPhotoUrl: null }),
+          // A new image needs a new watermarked copy and thumbnail.
+          ...(data.photoUrl !== ad.photoUrl && { watermarkedPhotoUrl: null, thumbUrl: null }),
           tags,
           dateAdded: req.body.dateAdded || ad.dateAdded || ad.createdAt,
           dateUpdated,
@@ -634,6 +650,7 @@ router.put(
         include: adInclude,
       });
     });
+    if (data.photoUrl !== ad.photoUrl) startThumbnailWorker();
     res.json({ ad: toAdResponse(updated) });
   }
 );
