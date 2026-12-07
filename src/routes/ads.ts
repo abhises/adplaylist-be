@@ -279,7 +279,10 @@ router.get("/", optionalAuth, loadAccount, async (req: AuthedRequest, res) => {
   if (req.query.home === "1" && !ads.length) {
     ads = await prisma.ad.findMany({ include: adInclude, orderBy: { createdAt: "desc" }, take: 12 });
   }
-  res.json({ ads: ads.map(adForViewer(req, { full: false })) });
+  // The landing page's search box shows the whole library's size, not
+  // just the few ads this list returns.
+  const total = req.query.home === "1" ? await prisma.ad.count() : undefined;
+  res.json({ ads: ads.map(adForViewer(req, { full: false })), total });
 });
 
 // An ad whose slug was changed is still found by its old slug.
