@@ -21,6 +21,7 @@ import {
 import { toAdResponse } from "./ads.js";
 import { broadcastRequest, notifyStaff, notifyUser } from "../lib/realtime.js";
 import { deliveryEmail, mailConfigured, sendMail } from "../lib/mailer.js";
+import { emailAdmins } from "../lib/adminAlerts.js";
 import type { Account, Ad, CreativeRequest, User } from "../generated/prisma/client.js";
 
 const router = Router();
@@ -149,9 +150,7 @@ async function announceNewRequest(id: number) {
     if (!request) return;
     const { user } = request;
     const from = user.account ? `${user.fullName} (${user.account.name})` : user.fullName;
-    await notifyStaff({
-      type: "request.created",
-      title: `${
+    const title = `${
         request.type === CANVA_EDIT
           ? "Canva edit request"
           : request.type === SIMILAR_DESIGN
@@ -161,13 +160,26 @@ async function announceNewRequest(id: number) {
               : request.media?.includes("video")
               ? "New video request"
               : "New request"
-      } from ${from}`,
+      } from ${from}`;
+    await notifyStaff({
+      type: "request.created",
+      title,
       body: request.title,
       link: `/admin/requests?request=${request.id}`,
       requestId: request.id,
       actorId: user.id,
     });
     broadcastRequest(toRequestResponse(request, request.ad, request.user));
+    emailAdmins({
+      subject: title,
+      rows: [
+        ["Request", request.title],
+        ["From", user.fullName],
+        ["Email", user.email],
+        ["Company", user.account?.name],
+      ],
+      link: `/admin/requests?request=${request.id}`,
+    });
   } catch (err) {
     console.error(`Failed to announce request ${id}:`, err);
   }

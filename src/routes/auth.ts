@@ -16,6 +16,7 @@ import { welcomeBack } from "../lib/reactivation.js";
 import { attachReferral } from "../lib/referrals.js";
 import { TRIAL_DAYS } from "../lib/plans.js";
 import { notifyAdmins } from "../lib/realtime.js";
+import { emailAdmins } from "../lib/adminAlerts.js";
 import { userResponseFor } from "./profile.js";
 import { passwordProblem } from "../lib/passwordPolicy.js";
 import {
@@ -34,6 +35,16 @@ function announceSignup(user: { id: number; fullName: string; email: string; rol
     body: `${user.email} · ${via}`,
     link: "/admin",
     actorId: user.id,
+  });
+  emailAdmins({
+    subject: `New sign-up: ${user.fullName}`,
+    rows: [
+      ["Name", user.fullName],
+      ["Email", user.email],
+      ["Signed up with", via],
+      ["Role", user.role === "client" ? null : user.role],
+    ],
+    link: "/admin",
   });
 }
 

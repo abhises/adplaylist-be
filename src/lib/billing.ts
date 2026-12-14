@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 import type { Account, Prisma, User } from "../generated/prisma/client.js";
 import { notifyAdmins } from "./realtime.js";
+import { emailAdmins } from "./adminAlerts.js";
 import { prisma } from "./prisma.js";
 import { tierCredits } from "./catalog.js";
 import { getCreditSettings } from "./creditSettings.js";
@@ -457,7 +458,68 @@ export async function syncSubscription(subscriptionId: string): Promise<Account 
   // handleInvoicePaid, so each is granted exactly once whichever webhook
   // arrives first.
 
-  return updateAccount(account, data, grant);
+  // A subscription new to this account means the owner just added a card at
+  // checkout. Several webhooks (and the checkout return page) can sync it at
+  // once, so the switch to this subscription id is claimed atomically: only
+  // the call that wins it tells the admins.
+  let cardAdded = false;
+  if (account.stripeSubscriptionId !== sub.id) {
+    const { count } = await prisma.account.updateMany({
+      where: {
+        id: account.id,
+        OR: [{ stripeSubscriptionId: null }, { stripeSubscriptionId: { not: sub.id } }],
+      },
+      data: { stripeSubscriptionId: sub.id },
+    });
+    cardAdded = count === 1;
+  }
+
+  const updated = await updateAccount(account, data, grant);
+  if (cardAdded) void announceCardAdded(updated, sub);
+  return updated;
+}
+
+async function announceCardAdded(account: Account, sub: Stripe.Subscription) {
+  try {
+    const owner = await prisma.user.findFirst({
+      where: { accountId: account.id, accountRole: "owner" },
+      select: { fullName: true, email: true },
+    });
+    const price = sub.items.data[0]?.price;
+    const amount =
+      price?.unit_amount != null
+        ? new Intl.NumberFormat("en", {
+            style: "currency",
+            currency: price.currency.toUpperCase(),
+          }).format(price.unit_amount / 100)
+        : null;
+    const label = planLabel(account.plan, await tierCredits(account.plan as PlanId, account.creditVolume));
+    const day = (d: Date | null) =>
+      d ? d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : null;
+    const trial = account.status === "trial";
+    const firstCharge = trial ? account.trialEndsAt : null;
+
+    void notifyAdmins({
+      type: "subscription.started",
+      title: `Card added: ${account.name}`,
+      body: `${label} · ${account.billingCycle}${trial ? ` · trial until ${day(firstCharge)}` : ""}`,
+      link: "/admin",
+    });
+    emailAdmins({
+      subject: `Card added: ${owner?.fullName ?? account.name}`,
+      rows: [
+        ["Account", account.name],
+        ["Owner", owner ? `${owner.fullName} (${owner.email})` : null],
+        ["Plan", `${label} · ${account.billingCycle}`],
+        ["Price", amount ? `${amount} / ${price?.recurring?.interval ?? account.billingCycle}` : null],
+        ["Status", trial ? "Free trial started" : "Subscribed (charged now)"],
+        ["First charge", trial ? day(firstCharge) : null],
+      ],
+      link: "/admin",
+    });
+  } catch (err) {
+    console.error(`Failed to announce card added for account ${account.id}:`, err);
+  }
 }
 
 // A paid invoice is what refills credits — so a past-due account gets none
