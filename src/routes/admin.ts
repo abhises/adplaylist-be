@@ -81,6 +81,61 @@ router.get("/users", async (_req, res) => {
   res.json({ users: users.map(toAdminUser) });
 });
 
+// Every customer who signed up, and whether they've added a card, for
+// Admin → Sign-ups. The free trial only starts once a card is saved (a
+// Stripe subscription exists), so "no card" means they stopped at /billing.
+router.get("/signups", async (_req, res) => {
+  const owners = await prisma.user.findMany({
+    where: { role: "client", accountRole: "owner" },
+    select: {
+      id: true,
+      fullName: true,
+      email: true,
+      googleId: true,
+      createdAt: true,
+      deactivatedAt: true,
+      account: {
+        select: {
+          name: true,
+          plan: true,
+          creditVolume: true,
+          billingCycle: true,
+          status: true,
+          trialEndsAt: true,
+          currentPeriodEnd: true,
+          stripeSubscriptionId: true,
+          paymentRequired: true,
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  res.json({
+    signups: owners.map(({ account, googleId, ...user }) => {
+      const status = account?.status ?? null;
+      // A subscription in Stripe means a card was saved; a paid status
+      // means one was once (its subscription may since have ended).
+      const cardAdded =
+        !!account?.stripeSubscriptionId || PAID_STATUSES.includes(status ?? "");
+      return {
+        ...user,
+        signedUpWith: googleId ? "google" : "email",
+        cardAdded,
+        company: account?.name ?? null,
+        plan: account?.plan ?? null,
+        creditVolume: account?.creditVolume ?? 0,
+        billingCycle: account?.billingCycle ?? null,
+        status,
+        // Only meaningful once a card is added: that's when Stripe's trial starts.
+        trialEndsAt: cardAdded ? account?.trialEndsAt ?? null : null,
+        currentPeriodEnd: account?.currentPeriodEnd ?? null,
+        paymentRequired: account?.paymentRequired ?? false,
+      };
+    }),
+  });
+});
+
 // Admins create accounts for staff, e.g. an editor who only manages the blog.
 // Blog / brand page access only applies to editors, so it's cleared for
 // any other role.
