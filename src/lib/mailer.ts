@@ -491,3 +491,106 @@ The Adplaylist team`;
 
   return { subject, text, html };
 }
+
+// Sent to an account's owners when a renewal (or the first charge after the
+// trial) fails and the account goes past due. Says why in plain words, when
+// Stripe tries again and when access ends if it's not fixed.
+export type PaymentFailedDetails = {
+  amount: string;
+  reason: string;
+  nextAttempt: string | null;
+  accessEnds: string | null;
+};
+
+export function sendPaymentFailedEmail(to: string, fullName: string, details: PaymentFailedDetails) {
+  if (!mailConfigured()) return;
+  const { subject, text, html } = paymentFailedEmail(fullName, details);
+  sendMail({ to, subject, text, html }).catch((err) =>
+    console.error("Payment failed email failed:", (err as Error).message)
+  );
+}
+
+export function paymentFailedEmail(
+  fullName: string,
+  { amount, reason, nextAttempt, accessEnds }: PaymentFailedDetails
+) {
+  const site = (process.env.FRONTEND_URL || "http://localhost:3000").replace(/\/$/, "");
+  const firstName = fullName.trim().split(/\s+/)[0] || "there";
+  const subject = "Your Adplaylist payment didn't go through";
+  const lead = `We tried to charge ${amount} for your Adplaylist plan, but ${reason}.`;
+  const next = [
+    nextAttempt ? `We'll try the card again on ${nextAttempt}.` : null,
+    accessEnds
+      ? `To keep access to the library, please update your payment details by ${accessEnds}.`
+      : "To keep access to the library, please update your payment details.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const cta = { href: `${site}/billing`, label: "Update payment details" };
+
+  const text = `Hi ${firstName},
+
+${lead}
+
+${next} Updating your card pays the open invoice straight away and refills your credits.
+
+${cta.label}: ${cta.href}
+
+Questions? Just reply to this email.
+
+The Adplaylist team`;
+
+  const font = "'Helvetica Neue',Helvetica,Arial,sans-serif";
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="supported-color-schemes" content="light">
+<title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background:#F3F2F0;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(lead)}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#F3F2F0;">
+    <tr>
+      <td align="center" style="padding:32px 16px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:600px;">
+          <tr>
+            <td style="background:#161514;padding:36px 40px 44px 40px;font-family:${font};color:#ffffff;">
+              <div style="font-size:13px;font-weight:800;letter-spacing:3px;text-transform:uppercase;">Adplaylist</div>
+              <div style="margin-top:40px;font-size:13px;letter-spacing:1.5px;text-transform:uppercase;opacity:0.9;">Hi ${escapeHtml(firstName)}</div>
+              <h1 style="margin:12px 0 0 0;font-size:40px;line-height:1.05;font-weight:800;letter-spacing:-1.5px;color:#ffffff;">Your payment didn't go through.</h1>
+              <p style="margin:20px 0 0 0;font-size:17px;line-height:1.5;color:#ffffff;">${escapeHtml(lead)}</p>
+              <p style="margin:12px 0 0 0;font-size:17px;line-height:1.5;color:#ffffff;">${escapeHtml(next)}</p>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin-top:28px;">
+                <tr>
+                  <td style="background:#EC3016;">
+                    <a href="${cta.href}" style="display:inline-block;padding:16px 28px;font-family:${font};font-size:16px;font-weight:700;color:#ffffff;text-decoration:none;">${cta.label} &rarr;</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#ffffff;padding:32px 40px 40px 40px;font-family:${font};font-size:15px;line-height:1.55;color:#55524e;">
+              Updating your card pays the open invoice straight away and refills your credits. Everything you've made is still here.<br><br>
+              Questions? Just reply to this email. A real person reads every one.<br><br>
+              <span style="color:#161514;font-weight:700;">The Adplaylist team</span>
+            </td>
+          </tr>
+          <tr>
+            <td align="center" style="padding:24px 40px;font-family:${font};font-size:12px;line-height:1.6;color:#8a8783;">
+              You're receiving this because you have a paid plan at <a href="${site}" style="color:#8a8783;">adplaylist.com</a>.<br>
+              &copy; ${new Date().getFullYear()} Adplaylist
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  return { subject, text, html };
+}

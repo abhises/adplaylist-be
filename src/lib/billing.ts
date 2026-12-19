@@ -1,6 +1,7 @@
 import Stripe from "stripe";
 import type { Account, Prisma, User } from "../generated/prisma/client.js";
-import { notifyAdmins } from "./realtime.js";
+import { notifyAdmins, notifyUser } from "./realtime.js";
+import { sendPaymentFailedEmail } from "./mailer.js";
 import { emailAdmins } from "./adminAlerts.js";
 import { prisma } from "./prisma.js";
 import { tierCredits } from "./catalog.js";
@@ -636,4 +637,93 @@ export async function refreshFromStripe(account: Account): Promise<Account> {
     await handleInvoicePaid(invoice);
   }
   return (await prisma.account.findUnique({ where: { id: account.id } })) ?? account;
+}
+
+// Why a card was declined, in words for the customer ("... but <reason>.").
+function declineReason(code: string | null | undefined): string {
+  switch (code) {
+    case "insufficient_funds":
+      return "your bank declined it for insufficient funds";
+    case "expired_card":
+      return "the card on file has expired";
+    case "incorrect_cvc":
+    case "invalid_cvc":
+    case "incorrect_number":
+    case "invalid_number":
+    case "invalid_expiry_month":
+    case "invalid_expiry_year":
+      return "the card details on file aren't valid";
+    case "authentication_required":
+      return "your bank needs you to confirm the payment";
+    case "lost_card":
+    case "stolen_card":
+    case "pickup_card":
+    case "restricted_card":
+      return "your bank has blocked the card";
+    default:
+      return "your bank declined it";
+  }
+}
+
+// Tells an account's owners, by email and in the app, that a payment failed
+// and the account is past due. Only for an account that's past due after
+// the failure (a renewal or the first charge after the trial), not for a
+// card turned down at checkout, where the customer sees the error there.
+// Never throws: a failed notice mustn't make Stripe redeliver the webhook.
+export async function notifyPaymentFailed(account: Account, invoice: Stripe.Invoice) {
+  try {
+    if (account.status !== "past_due") return;
+
+    let code: string | null | undefined = null;
+    try {
+      const payments = await getStripe().invoicePayments.list({
+        invoice: invoice.id!,
+        limit: 1,
+        expand: ["data.payment.payment_intent"],
+      });
+      const pi = payments.data[0]?.payment.payment_intent;
+      const err = pi && typeof pi !== "string" ? pi.last_payment_error : null;
+      code = err?.decline_code ?? err?.code;
+    } catch (err) {
+      console.warn("[billing] couldn't read the decline reason", (err as Error).message);
+    }
+
+    const day = (d: Date | null) =>
+      d ? d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }) : null;
+    const amount = new Intl.NumberFormat("en", {
+      style: "currency",
+      currency: invoice.currency.toUpperCase(),
+    }).format(invoice.amount_due / 100);
+    const accessEnds = account.pastDueSince
+      ? new Date(account.pastDueSince.getTime() + PAST_DUE_GRACE_DAYS * DAY_MS)
+      : null;
+    const nextAttempt = invoice.next_payment_attempt
+      ? new Date(invoice.next_payment_attempt * 1000)
+      : null;
+    const details = {
+      amount,
+      reason: declineReason(code),
+      // A retry after access ends wouldn't help them, so it isn't promised.
+      nextAttempt: nextAttempt && (!accessEnds || nextAttempt < accessEnds) ? day(nextAttempt) : null,
+      accessEnds: day(accessEnds),
+    };
+
+    const owners = await prisma.user.findMany({
+      where: { accountId: account.id, accountRole: "owner", deactivatedAt: null },
+      select: { id: true, email: true, fullName: true },
+    });
+    for (const owner of owners) {
+      void notifyUser(owner.id, {
+        type: "billing.payment_failed",
+        title: "Your payment didn't go through",
+        body: `We couldn't charge ${amount}: ${details.reason}. Update your payment details${
+          details.accessEnds ? ` by ${details.accessEnds}` : ""
+        } to keep access.`,
+        link: "/billing",
+      });
+      sendPaymentFailedEmail(owner.email, owner.fullName, details);
+    }
+  } catch (err) {
+    console.error("[billing] payment failed notice", err);
+  }
 }

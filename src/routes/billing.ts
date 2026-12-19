@@ -4,6 +4,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import {
   getStripe,
   handleInvoicePaid,
+  notifyPaymentFailed,
   priceIdFor,
   refreshFromStripe,
   syncSubscription,
@@ -543,7 +544,9 @@ async function handleEvent(event: Stripe.Event) {
       if (!id) break;
       const invoice = await getStripe().invoices.retrieve(id);
       const subRef = invoice.parent?.subscription_details?.subscription;
-      if (subRef) await syncSubscription(typeof subRef === "string" ? subRef : subRef.id);
+      if (!subRef) break;
+      const account = await syncSubscription(typeof subRef === "string" ? subRef : subRef.id);
+      if (account) await notifyPaymentFailed(account, invoice);
       break;
     }
     // A referral's bonus credits are taken back if the payment that earned
