@@ -16,6 +16,7 @@ import { normalizeAdContent, type AdContent } from "../lib/adContent.js";
 import { watermarkedCopyOf } from "../lib/watermark.js";
 import { startThumbnailWorker } from "../lib/thumbnail.js";
 import { toAuthorSummary } from "../lib/authors.js";
+import { relatedAdIds } from "../lib/relatedAds.js";
 import { createAdSchema } from "../validation/schemas.js";
 import {
   libraryFacets,
@@ -301,6 +302,30 @@ router.get("/:slug", optionalAuth, loadAccount, async (req: AuthedRequest, res) 
   const ad = await findAdBySlug(String(req.params.slug));
   if (!ad) return res.status(404).json({ error: "Ad not found" });
   res.json({ ad: adForViewer(req)(ad) });
+});
+
+// The other ads an ad's page links to, as cards: previous and next in library
+// order, and "More like this".
+router.get("/:slug/related", async (req, res) => {
+  const slug = String(req.params.slug);
+  const ad = await prisma.ad.findUnique({ where: { slug }, select: { content: true } });
+  if (!ad) return res.status(404).json({ error: "Ad not found" });
+  const picked = (ad.content as AdContent | null)?.relatedAds ?? [];
+  const ids = await relatedAdIds(slug, picked);
+  if (!ids) return res.json({ prevAd: null, nextAd: null, related: [] });
+
+  const wanted = [ids.prev, ids.next, ...ids.related].filter((id): id is number => id !== null);
+  const rows = await prisma.ad.findMany({
+    where: { id: { in: wanted } },
+    select: { ...cardSelect, id: true },
+  });
+  const cards = new Map(rows.map((row) => [row.id, toCardResponse(row)]));
+  const card = (id: number | null) => (id === null ? null : cards.get(id) ?? null);
+  res.json({
+    prevAd: card(ids.prev),
+    nextAd: card(ids.next),
+    related: ids.related.map(card).filter((c) => c !== null),
+  });
 });
 
 // Download for anyone signed in: the clean creative for staff and paid
